@@ -158,23 +158,8 @@ class BidsExporter(SessionExporter):
 
             # Handle split series
             if len(expected[scan]) > 1:
-                xnat_parser = self.get_xnat_parser()
-                dest_acqs = []
-                for acq in xnat_parser.acquisitions:
-                    try:
-                        found_scan = acq.srcSidecar.scan
-                    except AttributeError:
-                        continue
-                    if found_scan == scan:
-                        dest_acqs.append(acq)
-
-                local_parser = self.get_local_parser()
-                src_acqs = []
-                for acq in local_parser.acquisitions:
-                    sidecar = acq.srcSidecar
-                    if str(sidecar.data['SeriesNumber']) in [
-                            scan.series, "10" + scan.series]:
-                        src_acqs.append(acq)
+                dest_acqs = self._get_xnat_acqs(scan)
+                src_acqs = self._get_local_acqs(scan)
 
                 for src_acq in src_acqs:
                     found = None
@@ -182,11 +167,17 @@ class BidsExporter(SessionExporter):
                     for dst_acq in dest_acqs:
                         if suffix == re.sub(r'_run-\d+', '', dst_acq.suffix):
                             found = dst_acq
+
                     if not found:
                         continue
+
                     expected_name = found.dstRoot
-                    actual_name = src_acq.srcRoot.replace(self.bids_folder, "")
-                    misnamed[actual_name] = expected_name
+                    actual_name = src_acq.srcRoot.replace(
+                        self.bids_folder, ""
+                    ).lstrip("/")
+
+                    if actual_name != expected_name:
+                        misnamed[actual_name] = expected_name
                 continue
 
             actual_name = actual[scan][0]
@@ -200,6 +191,46 @@ class BidsExporter(SessionExporter):
             misnamed[actual_name] = expected_name
 
         return misnamed, missing
+
+    def _get_split_series_num(self, series_num: str) -> str:
+        """Get the dcm2bids series number for half of a split series.
+
+        The series number gets mutated by dcm2niix/dcm2biids when a scan
+        produces multiple niftis. Retrieve the expected value.
+        """
+        if len(series_num) > 4:
+            # I don't think it mutates series nums > 1000. Or the rule may
+            # change. We have no examples.
+            return series_num
+        return "1" + series_num.zfill(3)
+
+    def _get_xnat_acqs(self, scan: 'XNATScan') -> list[Acquisition]:
+        """Retrieve the xnat pseudo-dcm2bids acquisition(s) for a given scan.
+        """
+        xnat_parser = self.get_xnat_parser()
+        dest_acqs = []
+        for acq in xnat_parser.acquisitions:
+            try:
+                found_scan = acq.srcSidecar.scan
+            except AttributeError:
+                continue
+            if found_scan == scan:
+                dest_acqs.append(acq)
+        return dest_acqs
+
+    def _get_local_acqs(self, scan: 'XNATScan') -> list[Acquisition]:
+        """Retrieve the local dcm2bids acquisition(s) for a given scan.
+        """
+        local_parser = self.get_local_parser()
+        src_acqs = []
+        split_series_num = self._get_split_series_num(scan.series)
+        for acq in local_parser.acquisitions:
+            sidecar = acq.srcSidecar
+            if str(sidecar.data['SeriesNumber']) in [
+                    scan.series,
+                    split_series_num]:
+                src_acqs.append(acq)
+        return src_acqs
 
     def handle_missing_scans(self, missing_scans, niix_log):
         # This should be refactored
@@ -244,10 +275,12 @@ class BidsExporter(SessionExporter):
                 continue
             self.rename_scan(orig_name, misnamed_scans[orig_name])
 
-        for orig_name in misnamed_scans:
-            if not orig_name.startswith("tmp_dcm2bids"):
-                continue
-            self.rename_scan(orig_name, misnamed_scans[orig_name])
+        # Disable this for now, and let dcm2bids always handle the
+        # move from tmp_dcm2bids
+        # for orig_name in misnamed_scans:
+        #     if not orig_name.startswith("tmp_dcm2bids"):
+        #         continue
+        #     self.rename_scan(orig_name, misnamed_scans[orig_name])
 
     def rename_scan(self, orig_name, dest_name):
         source_path = os.path.join(self.bids_folder, orig_name)
@@ -554,7 +587,11 @@ class BidsExporter(SessionExporter):
             # _should_ be if all had extracted)
             dst_path = os.path.join(self.bids_folder, acq.dstRoot)
             if dst_path != acq.srcRoot:
-                dst_path = acq.srcRoot.replace(self.bids_folder, "")
+                dst_path = acq.srcRoot.replace(
+                    self.bids_folder, ""
+                ).lstrip(
+                    '/'
+                )
             else:
                 dst_path = acq.dstRoot
 
